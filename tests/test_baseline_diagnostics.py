@@ -99,8 +99,8 @@ class BaselineDiagnosticTests(unittest.TestCase):
     def test_real_installer_declaration_and_exact_snapshot_binding(self):
         (self.directory / 'setup.sh').write_bytes((ROOT / 'tailscale-setup.sh').read_bytes())
         self.manifest()
-        report = self.report('1.104.4')
-        self.assertEqual(report['declaration']['version'], '1.104.4')
+        report = self.report('1.104.7')
+        self.assertEqual(report['declaration']['version'], '1.104.7')
         self.assertEqual(report['declaration']['status'], 'declared')
         self.assertEqual(report['declaration']['source_integrity'], 'match')
         previous = tool.package_report(self.directory)

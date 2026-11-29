@@ -41,7 +41,7 @@ class InstallHelpersTests(unittest.TestCase):
         for name in ("private_dir", "place", "install_all"):
             functions.append(re.search(r"^" + name + r"\(\) \{\n.*?^}\n", SOURCE, re.M | re.S).group())
         self.entry = self.source / "tailscale-setup.sh"
-        self.entry.write_text("set -euo pipefail\numask 077\nTS_VERSION=1.104.4\nSSH_PORT=22\nUPSTREAM_PROXY=http://fixture.invalid:8889\n"
+        self.entry.write_text("set -euo pipefail\numask 077\nTS_VERSION=1.104.4\nTS_SHA256=fixture-pin-unset\nSSH_PORT=22\nUPSTREAM_PROXY=http://fixture.invalid:8889\n"
                               "fail() { printf '%s\\n' \"$*\" >&2; exit 1; }\n"
                               "require() { command -v \"$1\" >/dev/null; }\n" +
                               "\n".join(functions) + "\n" +
@@ -107,19 +107,35 @@ class InstallHelpersTests(unittest.TestCase):
                          (self.source / "source-manifest.json").read_bytes())
         self.assert_identity_preserved()
 
-    def fresh_download(self, archive, checksum, success=False):
+    def pin(self, digest):
+        text = self.entry.read_text()
+        self.entry.write_text(re.sub(r'^TS_SHA256=.*$', lambda _: 'TS_SHA256=' + digest, text, count=1, flags=re.M))
+        path = self.source / 'source-manifest.json'
+        metadata = json.loads(path.read_text())
+        metadata['files']['tailscale-setup.sh'] = hashlib.sha256(self.entry.read_bytes()).hexdigest()
+        path.write_text(json.dumps(metadata))
+
+    def fresh_download(self, archive, pinned, success=False, published=None):
+        """Serve an archive; a .sha256 request is answered with `published` but recorded."""
+        self.pin(pinned)
         for name in ("tailscale", "tailscaled"):
             (self.d / name).unlink()
         bin_dir = self.source / 'bin'; bin_dir.mkdir()
+        self.checksum_requested = self.source / 'checksum-requested'
+        if published is None:
+            published = hashlib.sha256(archive).hexdigest()
         curl = bin_dir / 'curl'
         curl.write_text('#!' + sys.executable + '\nimport pathlib,sys\n'
                         + 'args=sys.argv[1:]; out=pathlib.Path(args[args.index("-o")+1])\n'
-                        + 'out.write_bytes(' + repr(checksum.encode()) + ' if any(a.endswith(".sha256") for a in args) else '
+                        + 'sha=any(a.endswith(".sha256") for a in args)\n'
+                        + 'sha and pathlib.Path(' + repr(str(self.checksum_requested)) + ').touch()\n'
+                        + 'out.write_bytes(' + repr(published.encode()) + ' if sha else '
                         + repr(archive) + ')\n')
         curl.chmod(0o700)
         import os
         result = subprocess.run(["bash", str(self.entry)], text=True, capture_output=True,
                                 timeout=10, env=dict(os.environ, PATH=str(bin_dir)+os.pathsep+os.environ['PATH']))
+        self.assertFalse(self.checksum_requested.exists(), 'published checksum must not be fetched')
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((self.d / 'installed').is_file())
@@ -183,10 +199,33 @@ class InstallHelpersTests(unittest.TestCase):
         result = self.fresh_download(b'bad archive fixture', '0'*64)
         self.assertIn('checksum_mismatch', result.stderr)
 
+    def test_matching_published_checksum_cannot_override_pin(self):
+        archive = b'archive substituted by an intercepting proxy'
+        result = self.fresh_download(archive, '0'*64, published=hashlib.sha256(archive).hexdigest())
+        self.assertIn('checksum_mismatch', result.stderr)
+
+    def test_missing_or_malformed_pin_refuses_download(self):
+        archive = b'fixture archive'
+        for pinned in ('', 'not-a-sha256', hashlib.sha256(archive).hexdigest()[:63]):
+            with self.subTest(pinned=pinned):
+                result = self.fresh_download(archive, pinned)
+                self.assertIn('invalid_checksum', result.stderr)
+                shutil.rmtree(self.source / 'bin')
+                for name in ('tailscale', 'tailscaled'):
+                    (self.d / name).write_text('#!/bin/sh\necho 1.104.4\n'); (self.d / name).chmod(0o700)
+
     def test_fresh_download_matching_checksum_still_validates_archive(self):
         archive = b'not a gzip or tar archive'
         result = self.fresh_download(archive, hashlib.sha256(archive).hexdigest())
         self.assertIn('invalid_archive', result.stderr)
+
+    def test_real_installer_pins_reviewed_tailscale_archive(self):
+        self.assertEqual(re.findall(r'^TS_VERSION=(.*)$', SOURCE, re.M), ['1.104.7'])
+        self.assertEqual(re.findall(r'^TS_SHA256=(.*)$', SOURCE, re.M),
+                         ['e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c'])
+        install = re.search(r"^install_all\(\) \{\n.*?^}\n", SOURCE, re.M | re.S).group()
+        self.assertNotIn('.sha256', install.replace('TS_SHA256', ''))
+        self.assertIn('"$TS_SHA256"', install)
 
     def test_existing_mismatched_pair_refused_without_identity_changes(self):
         (self.d / "tailscaled").write_text("#!/bin/sh\necho 1.104.2\n")

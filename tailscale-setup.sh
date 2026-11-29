@@ -10,7 +10,10 @@ S="$D/sshd"
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC2034 # Static updater compatibility declaration.
 SSH_PORT_CONFIG_SCHEMA=1
-TS_VERSION=1.104.4
+TS_VERSION=1.104.7
+# SHA-256 of tailscale_${TS_VERSION}_amd64.tgz, computed on a trusted machine over a
+# direct connection. The download proxy intercepts TLS, so only this pin is trusted.
+TS_SHA256=e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c
 UPSTREAM_PROXY="${UPSTREAM_PROXY:-http://browser-proxy:8889}"
 NODE_HOSTNAME="${NODE_HOSTNAME:-dots-sandbox}"
 fail() { printf 'failed: %s\n' "$*" >&2; exit 1; }
@@ -231,15 +234,16 @@ VERIFY_PAIR
     tgz="tailscale_${TS_VERSION}_amd64.tgz"
     url="https://pkgs.tailscale.com/stable/$tgz"
     curl -fsSL --max-time 300 --max-filesize 67108864 --proxy "$UPSTREAM_PROXY" "$url" -o "$tmp/$tgz" || fail 'Tailscale archive download failed'
-    curl -fsSL --max-time 30 --max-filesize 4096 --proxy "$UPSTREAM_PROXY" "$url.sha256" -o "$tmp/$tgz.sha256" || fail 'Tailscale checksum download failed'
-    python3 -I - "$SOURCE/dots-ts" "$tmp" "$tgz" "$TS_VERSION" <<'STAGE_PAIR' || fail 'Tailscale archive/pair verification failed'
+    # The published checksum file is not fetched: it travels through the same
+    # intercepting proxy as the archive. Only the pinned TS_SHA256 is accepted.
+    python3 -I - "$SOURCE/dots-ts" "$tmp" "$tgz" "$TS_VERSION" "$TS_SHA256" <<'STAGE_PAIR' || fail 'Tailscale archive/pair verification failed'
 import importlib.machinery, importlib.util, os, pathlib, sys
 loader = importlib.machinery.SourceFileLoader('install_runtime', sys.argv[1])
 spec = importlib.util.spec_from_loader(loader.name, loader)
 tool = importlib.util.module_from_spec(spec); loader.exec_module(tool)
 try:
     directory = pathlib.Path(sys.argv[2]); filename = sys.argv[3]; version = sys.argv[4]
-    checksum = tool.runtime_checksum(tool.runtime_owned_read(directory, filename + '.sha256', 4096), filename)
+    checksum = tool.runtime_checksum(sys.argv[5].encode(), filename)
     payload = tool.runtime_archive(tool.runtime_owned_read(directory, filename, tool.RUNTIME_ARCHIVE_LIMIT), version, checksum)
     stage = directory / 'pair'; stage.mkdir(mode=0o700)
     for name, body in payload.items():

@@ -514,7 +514,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_real_setup_binary_version_parses(self):
         payload = {'tailscale-setup.sh': (ROOT / 'tailscale-setup.sh').read_bytes()}
-        self.assertEqual(tool.apply_ts_version(payload), b'1.104.4')
+        self.assertEqual(tool.apply_ts_version(payload), b'1.104.7')
         payload['tailscale-setup.sh'] = b'TS_VERSION="1.102.4"\n'
         self.assertEqual(tool.apply_ts_version(payload), b'1.102.4')
         payload['tailscale-setup.sh'] = b'TS_VERSION="1.102.4\n'
