@@ -96,7 +96,7 @@ class CliDoctorTests(unittest.TestCase):
         if result is None:
             result = types.SimpleNamespace(returncode=0, stdout=json.dumps({"BackendState": state,
                      "AuthURL": "https://private-login/?secret=AUTH", "Health": ["PRIVATE-HEALTH"],
-                     "Self": {"HostName": "PRIVATE-HOST", "TailscaleIPs": ["100.1.2.3"]}}).encode())
+                     "Self": {"HostName": "PRIVATE-HOST", "TailscaleIPs": ["100.1.2.3"]}, "ShieldsUp": True}).encode())
         proxy = types.SimpleNamespace(ssh_port_info=lambda d, r: {"port": 22}, inspect_config=lambda d, r: {"desired": {"socks_port": 0, "http_port": 0},
                 "running": {"socks_port": 0, "http_port": 0}, "restart_required": False, "daemon_running": True})
         with mock.patch.object(tool, "process_checks", return_value=processes or self.processes), \
@@ -116,6 +116,28 @@ class CliDoctorTests(unittest.TestCase):
             for secret in ("PRIVATE", "AuthURL", "100.1.2.3", "https://", "AUTH", str(self.directory)):
                 self.assertNotIn(secret, serialized)
             self.assertEqual(report["checks"]["target_tcp"], "skipped")
+
+    def test_doctor_reports_shields_up_from_prefs_only(self):
+        status = json.dumps({"BackendState": "Running"}).encode()
+        for prefs, expected, overall in ((b'{"ShieldsUp": true, "ControlURL": "PRIVATE"}', "on", "healthy"),
+                                         (b'{"ShieldsUp": false}', "off", "unhealthy"),
+                                         (b'{}', "unknown", "degraded"),
+                                         (b'PRIVATE-invalid', "invalid_response", "degraded")):
+            with self.subTest(expected=expected):
+                calls = []
+                def cli(directory, runtime, args, **kwargs):
+                    calls.append(args)
+                    return types.SimpleNamespace(returncode=0, stdout=prefs if args == ["debug", "prefs"] else status)
+                report, code = self.diagnose(error=cli)
+                self.assertEqual(report["checks"]["shields_up"], expected)
+                self.assertEqual(report["overall"], overall)
+                self.assertEqual(code, int(overall == "unhealthy"))
+                self.assertIn(["debug", "prefs"], calls)
+                self.assertNotIn("PRIVATE", json.dumps(report))
+
+    def test_doctor_skips_shields_up_without_responsive_daemon(self):
+        report, _ = self.diagnose(error=subprocess.TimeoutExpired(["PRIVATE"], 5))
+        self.assertEqual(report["checks"]["shields_up"], "skipped")
 
     def test_doctor_management_timeout_and_bad_response(self):
         report, code = self.diagnose(error=subprocess.TimeoutExpired(["PRIVATE"], 5, output=b"SECRET"))

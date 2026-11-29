@@ -69,6 +69,7 @@ NODE_HOSTNAME=dots-sandbox
                 self.assertIn("--auth-key=file:" + str(self.key), args)
                 self.assertIn("--timeout=45s", args)
                 self.assertIn("--ssh=false", args)
+                self.assertIn("--shields-up", args)
                 self.assertNotIn(DUMMY_KEY, result.stdout + result.stderr)
 
     def test_group_other_or_executable_permissions_fail(self):

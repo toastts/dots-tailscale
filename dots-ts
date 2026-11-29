@@ -2727,6 +2727,22 @@ ADVICE = {
 }
 
 
+def shields_up_status(directory, runtime):
+    """This fork accepts no inbound tailnet connections; report only the ShieldsUp pref."""
+    try:
+        result = run_cli(directory, runtime, ["debug", "prefs"])
+        if result.returncode:
+            return "unavailable"
+        value = json.loads(result.stdout).get("ShieldsUp")
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except OSError:
+        return "unavailable"
+    except (ValueError, TypeError, AttributeError):
+        return "invalid_response"
+    return "on" if value is True else "off" if value is False else "unknown"
+
+
 def doctor(directory, runtime, target=None):
     files = ("installed", "setup.sh", "start.sh", "dots-ts", "dots_proxy.py", "tailscale", "tailscaled", "shim/shim.py",
              "shim/ca.crt", "shim/ca.key", "shim/bundle.crt", "sshd/sshd_config",
@@ -2779,6 +2795,7 @@ def doctor(directory, runtime, target=None):
         except (ValueError, TypeError, AttributeError):
             checks["backend"] = "invalid_response"
             backend_version = {"version": None, "status": "invalid_response"}
+    checks["shields_up"] = shields_up_status(directory, runtime) if checks["socket_response"] == "responsive" else "skipped"
     checks["runtime_baseline"] = runtime_baseline_report(directory, package=checks["package"], backend=backend_version)
     if target is not None:
         host, port = target_parts(target)
@@ -2813,6 +2830,7 @@ def doctor(directory, runtime, target=None):
                  or "not_running" in checks["processes"].values()
                  or checks["backend"] in ("needs_login", "no_state", "stopped", "needs_approval", "unavailable", "timeout", "invalid_response")
                  or checks["state"] in ("missing", "empty", "unsafe_symlink", "not_regular")
+                 or checks["shields_up"] == "off"
                  or checks.get('ssh', {}).get('status') == 'invalid_configuration'
                  or checks["target_tcp"] in ("failed", "timeout", "unavailable", "invalid_response"))
     context_restricted = any(item["filesystem"] == "read_only" or item["readable"] == "denied"
@@ -2822,6 +2840,7 @@ def doctor(directory, runtime, target=None):
     degraded = (checks["package"]["integrity"] == "unknown" or context_restricted or context_unknown or checks["socket"] == "unknown"
                 or "unknown" in checks["processes"].values() or checks["backend"] in ("unknown", "starting")
                 or checks["state"] == "unknown" or checks["proxy"].get("desired") == "unknown"
+                or checks["shields_up"] in ("unknown", "unavailable", "timeout", "invalid_response")
                 or checks["proxy"].get("restart_required", False))
     overall = "unhealthy" if unhealthy else "degraded" if degraded else "healthy"
     advice = ["current_context_only", "access_checks_only"]

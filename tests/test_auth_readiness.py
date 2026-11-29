@@ -15,10 +15,10 @@ def function(name):
     return re.search(r'^' + name + r'\(\) \{\n.*?^}\n', SOURCE, re.M | re.S).group()
 
 class AuthReadinessTests(unittest.TestCase):
-    def flow(self, mode, before, after='Running', up_exit=0, key=True, budget=2):
+    def flow(self, mode, before, after='Running', up_exit=0, key=True, budget=2, set_exit=0):
         with tempfile.TemporaryDirectory(prefix='codex-auth-ready-') as tmp:
             root = Path(tmp)
-            (root / 'fixture.json').write_text(json.dumps({'before': before, 'after': after, 'up_exit': up_exit}))
+            (root / 'fixture.json').write_text(json.dumps({'before': before, 'after': after, 'up_exit': up_exit, 'set_exit': set_exit}))
             dummy = root / 'key'
             dummy.write_text('dummy-never-a-real-credential\n');dummy.chmod(0o600)
             program = root / 'cli.py'
@@ -31,8 +31,12 @@ if sys.argv[2]=='status':
  value=f['after'] if (r/'up').exists() else f['before'][min(n,len(f['before'])-1)]
  if value=='unavailable':sys.exit(1)
  print(json.dumps({'BackendState':value,'AuthURL':'PRIVATE_AUTH_URL'}))
+elif sys.argv[2]=='set':
+ (r/'set').write_text(json.dumps(sys.argv[3:]))
+ sys.exit(f['set_exit'])
 else:
  assert sys.argv[2]=='up'
+ (r/'up-args').write_text(json.dumps(sys.argv[3:]))
  assert (r/'calls').exists(), 'up raced the local API'
  n=int((r/'calls').read_text())
  assert n>=len(f['before']), 'up ran before successful status'
@@ -55,6 +59,8 @@ else:
             self.assertNotIn('PRIVATE_AUTH_URL', result.stdout+result.stderr)
             self.assertEqual(dummy.read_text(),'dummy-never-a-real-credential\n')
             result.up_called=(root/'up').exists()
+            result.up_args=json.loads((root/'up-args').read_text()) if (root/'up-args').exists() else None
+            result.set_args=json.loads((root/'set').read_text()) if (root/'set').exists() else None
             result.authenticated=(root/'authenticated').exists()
             return result
 
@@ -88,6 +94,33 @@ else:
                 self.assertEqual(result.returncode,42,result.stderr)
                 self.assertIn('authentication_command_failed:',result.stderr)
                 self.assertFalse(result.authenticated)
+
+    def test_up_always_requests_shields_up(self):
+        for mode in ('login','auth'):
+            with self.subTest(mode=mode):
+                result=self.flow(mode,['NeedsLogin'])
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertIn('--shields-up',result.up_args)
+                self.assertEqual(result.set_args,['--shields-up=true'])
+
+    def test_existing_running_node_is_kept_shields_up(self):
+        for mode in ('start','login','auth'):
+            with self.subTest(mode=mode):
+                result=self.flow(mode,['Running'],key=False)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertEqual(result.set_args,['--shields-up=true'])
+                self.assertIn('running: Tailscale and local SSH ready',result.stdout)
+
+    def test_shields_up_failure_is_not_reported_ready(self):
+        result=self.flow('start',['Running'],set_exit=3)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('shields-up',result.stderr)
+        self.assertNotIn('running:',result.stdout)
+
+    def test_unready_node_is_not_sent_set(self):
+        result=self.flow('start',['NeedsLogin'])
+        self.assertEqual(result.returncode,10,result.stderr)
+        self.assertIsNone(result.set_args)
 
     def test_inaccessible_api_does_not_start_interactive_up(self):
         result=self.flow('login',['unavailable'],budget=.4)

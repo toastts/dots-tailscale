@@ -417,7 +417,7 @@ if stat.S_IMODE(st.st_mode) not in (0o600, 0o400): sys.exit('Auth key permission
 if not st.st_size: sys.exit('Auth key file is empty')
 AUTH
   timeout 60 "$D/tailscale" --socket="$SOCK" up --auth-key="file:$key_file" \
-    --hostname="$NODE_HOSTNAME" --ssh=false --timeout=45s || AUTH_COMMAND_STATUS=$?
+    --hostname="$NODE_HOSTNAME" --ssh=false --shields-up --timeout=45s || AUTH_COMMAND_STATUS=$?
 }
 case "$MODE" in check|install|start|login|auth) ;; *) fail 'usage: tailscale-setup.sh [check|install|start|login|auth]';; esac
 if [[ "$MODE" = check ]]; then
@@ -450,7 +450,7 @@ if [[ "$MODE" = login ]]; then
   # NeedsLogin is ready for explicit up; machine approval needs no new login.
   state="$(backend 30 api)"
   if [[ "$state" != NeedsMachineAuth ]]; then
-    timeout 180 "$D/tailscale" --socket="$SOCK" up --hostname="$NODE_HOSTNAME" --ssh=false || AUTH_COMMAND_STATUS=$?
+    timeout 180 "$D/tailscale" --socket="$SOCK" up --hostname="$NODE_HOSTNAME" --ssh=false --shields-up || AUTH_COMMAND_STATUS=$?
   fi
 fi
 if [[ "$MODE" = auth ]]; then authenticate_with_key; fi
@@ -461,7 +461,12 @@ case "$state" in
       printf 'authentication_command_failed: backend is running but the explicit authentication command failed\n' >&2
       exit "$AUTH_COMMAND_STATUS"
     fi
-    : > "$D/authenticated"; printf 'running: Tailscale and local SSH ready\n'
+    : > "$D/authenticated"
+    # This node needs no inbound tailnet connections. Enforce shields-up on every
+    # run so a node enrolled without it (or with prefs changed later) is corrected.
+    timeout 20 "$D/tailscale" --socket="$SOCK" set --shields-up=true \
+      || fail 'could not enable shields-up; inbound tailnet connections may be accepted, inspect dots-ts doctor'
+    printf 'running: Tailscale and local SSH ready\n'
     # Opt-in cached notice only. Never let a notice change readiness or stdout.
     if [[ "$MODE" = start && -t 2 ]]; then
       timeout --foreground --kill-after=1s 1s python3 "$D/dots-ts" update notifications notify >/dev/null || true
