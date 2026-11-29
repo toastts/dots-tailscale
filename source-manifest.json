@@ -1,9 +1,9 @@
 {
   "files": {
-    "dots-ts": "2c648da2422522bccc252a969278f0e5afc8ca810346bf6983e91838cfaed99b",
+    "dots-ts": "5c8f7b4bdeb86dc8a337334ed1cc68ee235c6ec920a7e20bdff1a6e2be7e7853",
     "dots_proxy.py": "ce9d2d5867c6217c06adcfc26b77b4625ba52d00db64a3e23cc392deb8abf787",
     "shim.py": "f0d98b55089a0095c4a14c6a21e2a8874cdb5df6675ad475b271500ac9effac3",
-    "tailscale-setup.sh": "220879bd8a943c5a821a20338cebaa286505151d439fce7744c5e33577ddfe23"
+    "tailscale-setup.sh": "30c0da365e5abec50c10000215ca11ca397b8820f0455462458c6272a83d8914"
   },
   "package_version": "0.10.0",
   "schema_version": 1

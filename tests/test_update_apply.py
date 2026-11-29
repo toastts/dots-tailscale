@@ -353,17 +353,17 @@ class ApplyTests(unittest.TestCase):
                                   confirm=True, allow_unsigned_legacy=True, migrate_baseline=True)
         pair.assert_not_called(); self.stop.assert_not_called()
 
-    def test_baseline_migration_cli_exposes_only_explicit_bundle_workflow(self):
-        output = io.StringIO()
+    def test_baseline_migration_cli_is_disabled_in_fork(self):
+        output, diagnostic = io.StringIO(), io.StringIO()
         with mock.patch.object(tool, 'directories', return_value=(self.directory, self.root)), \
              mock.patch.object(tool, 'update_apply', return_value={'state':'prepared'}) as migrate, \
-             contextlib.redirect_stdout(output):
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
             code = tool.main(['update','migrate-baseline','--bundle',str(self.transaction / 'stage'),
                               '--confirm-recovery-terminal','--json'])
-        self.assertEqual(code, 0)
-        self.assertEqual(migrate.call_args.kwargs, {'bundle':self.transaction / 'stage',
-                                                  'confirm':True, 'migrate_baseline':True})
-        self.assertEqual(json.loads(output.getvalue()), {'state':'prepared'})
+        self.assertEqual(code, 1)
+        migrate.assert_not_called()
+        self.assertEqual(output.getvalue(), '')
+        self.assertIn('update migrate-baseline is disabled in this fork', diagnostic.getvalue())
 
     def test_success_code_only_and_manifest_last(self):
         self.lifecycle()

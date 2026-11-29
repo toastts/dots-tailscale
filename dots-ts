@@ -4630,8 +4630,28 @@ class SafeParser(argparse.ArgumentParser):
         raise ValueError("invalid_arguments")
 
 
+# This fork never replaces its own code or the Tailscale binaries from the network:
+# the download proxy intercepts TLS. Updates mean deploying a reviewed commit.
+FORK_DISABLED = 'disabled in this fork: deploy a reviewed commit of github.com/toastts/dots-tailscale instead'
+FORK_DISABLED_AUTOMATIC = ('enable', 'configure', 'unhold', 'tick', 'watch', 'reset-failures')
+
+
+def fork_disabled_command(argv):
+    if argv[:2] in (['runtime', 'apply'], ['update', 'apply'], ['update', 'migrate-baseline']):
+        return ' '.join(argv[:2])
+    if argv[:3] == ['update', 'notifications', 'refresh']:
+        return ' '.join(argv[:3])
+    if argv[:2] == ['update', 'automatic'] and argv[2:3] and argv[2] in FORK_DISABLED_AUTOMATIC:
+        return ' '.join(argv[:3])
+    return None
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    disabled = fork_disabled_command(argv)
+    if disabled is not None:
+        print('dots-ts: ' + disabled + ' is ' + FORK_DISABLED, file=sys.stderr)
+        return 1
     try:
         if argv and argv[0] == '_runtime-worker':
             if len(argv)!=4:raise ValueError('invalid_arguments')

@@ -226,9 +226,9 @@ try:
     current = tool.runtime_probe(directory / 'tailscale', 'version')
     tool.runtime_verify_pair(directory, current)
     if tool.runtime_version(current) < tool.runtime_version(minimum):
-        sys.exit('existing Tailscale pair rejected: baseline_upgrade_required; use the installed manual runtime updater first')
+        sys.exit('existing Tailscale pair rejected: baseline_upgrade_required; remove the old tailscale and tailscaled to download the pinned release')
 except tool.RuntimeUpdateError as error:
-    sys.exit('existing Tailscale pair rejected: ' + error.code + '; use the installed manual runtime updater first')
+    sys.exit('existing Tailscale pair rejected: ' + error.code + '; remove the old tailscale and tailscaled to download the pinned release')
 VERIFY_PAIR
   else
     tgz="tailscale_${TS_VERSION}_amd64.tgz"

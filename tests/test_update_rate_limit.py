@@ -4,7 +4,6 @@ import io
 import json
 from pathlib import Path
 import subprocess
-import signal
 import tempfile
 import unittest
 import urllib.error
@@ -131,38 +130,18 @@ class RateLimitTests(unittest.TestCase):
                 'http://BROWSER-PROXY:8889/', 'HTTP://browser-proxy:8889')}
         self.assertEqual(len(keys), 1)
 
-    def test_apply_cli_asset_limits_are_saved_and_reported_before_candidate_use(self):
-        for fail_name in ('shim.py', tool.PROVENANCE_METADATA):
-            directory = self.directory / fail_name.replace('.', '_')
-            directory.mkdir(mode=0o700)
-            metadata, raw = release_fixture('0.8.0')
-            release = dict(tool.release_metadata(metadata), manifest_bytes=raw)
-            payload = {name: name.encode() for name in tool.CORE_FILES}
-            payload[tool.MANIFEST] = raw
-            def download(selected, name, *args):
-                if name == fail_name:
-                    raise tool.UpdateError('rate_limited', {'retry_at': 1200, 'rate_limit_reset': 1200})
-                return name.encode()
-            output = io.StringIO()
-            with mock.patch.object(tool.time, 'time', return_value=1000), \
-                    mock.patch.object(tool.sys, 'platform', 'linux'), \
-                    mock.patch.object(tool.os, 'pidfd_open', create=True), \
-                    mock.patch.object(signal, 'pidfd_send_signal', create=True), \
-                    mock.patch.object(tool, 'directories', return_value=(directory, directory)), \
-                    mock.patch.object(tool, 'apply_bundle', return_value=payload), \
-                    mock.patch.object(tool, 'fetch_release', return_value=release) as fetch, \
-                    mock.patch.object(tool, 'download_release_asset', side_effect=download), \
-                    mock.patch.object(tool, 'provenance_verify_payload', side_effect=AssertionError('must not reach candidate verification')), \
-                    contextlib.redirect_stdout(output):
-                self.assertEqual(tool.main(['update', 'apply', '--tag', 'v0.8.0',
-                                           '--confirm-recovery-terminal', '--json']), 1)
-                followup = tool.update_check(directory, 'v0.8.0')
-            self.assertEqual(fetch.call_count, 1)
-            report = json.loads(output.getvalue())
-            self.assertEqual(report['error'], 'rate_limited')
-            self.assertEqual(report['retry']['retry_at'], 1200)
-            self.assertEqual(report['evidence'], 'github_live')
-            self.assertEqual(followup['evidence'], 'rate_limit_cache')
+    def test_apply_cli_is_disabled_in_fork_and_makes_no_request(self):
+        output, diagnostic = io.StringIO(), io.StringIO()
+        with mock.patch.object(tool, 'directories', return_value=(self.directory, self.directory)), \
+                mock.patch.object(tool, 'fetch_release', side_effect=AssertionError('network reached')) as fetch, \
+                mock.patch.object(tool, 'download_release_asset', side_effect=AssertionError('network reached')) as download, \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+            self.assertEqual(tool.main(['update', 'apply', '--tag', 'v0.8.0',
+                                       '--confirm-recovery-terminal', '--json']), 1)
+        fetch.assert_not_called()
+        download.assert_not_called()
+        self.assertEqual(output.getvalue(), '')
+        self.assertIn('update apply is disabled in this fork', diagnostic.getvalue())
 
     def test_corrupt_or_future_cache_does_not_authorize_or_report_current(self):
         for cache in ({"bad": "PRIVATE"}, {"observed_at": 2000, "proxy_hash": "a" * 64, "retry": {"retry_at": 3000}}):
