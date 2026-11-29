@@ -16,6 +16,7 @@ TS_VERSION=1.104.7
 TS_SHA256=e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c
 UPSTREAM_PROXY="${UPSTREAM_PROXY:-http://browser-proxy:8889}"
 NODE_HOSTNAME="${NODE_HOSTNAME:-dots-sandbox}"
+AUTH_KEY_USED=
 fail() { printf 'failed: %s\n' "$*" >&2; exit 1; }
 TS() { timeout 20 "$D/tailscale" --socket="$SOCK" "$@"; }
 require() { command -v "$1" >/dev/null || fail "missing command: $1"; }
@@ -400,13 +401,8 @@ print('readiness_timeout: BackendState=' + last_state + '; inspect dots-ts docto
 sys.exit(11)
 READY
 }
-authenticate_with_key() {
-  local state key_file
-  state="$(backend 30 api)"
-  [[ "$state" != Running && "$state" != NeedsMachineAuth ]] || return 0
-  key_file="${DOTS_TS_AUTH_KEY_FILE:-}"
-  [[ -n "$key_file" ]] || fail 'auth mode requires DOTS_TS_AUTH_KEY_FILE'
-  python3 - "$key_file" <<'AUTH'
+validate_auth_file() {
+  python3 - "$1" <<'AUTH'
 import os, pathlib, stat, sys
 p = pathlib.Path(sys.argv[1])
 if not p.is_absolute(): sys.exit('Auth key file must use an absolute path')
@@ -416,8 +412,25 @@ if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid(): sys.exit('Auth key 
 if stat.S_IMODE(st.st_mode) not in (0o600, 0o400): sys.exit('Auth key permissions must be 600 or 400')
 if not st.st_size: sys.exit('Auth key file is empty')
 AUTH
+}
+authenticate_with_key() {
+  local state key_file
+  state="$(backend 30 api)"
+  [[ "$state" != Running && "$state" != NeedsMachineAuth ]] || return 0
+  key_file="${DOTS_TS_AUTH_KEY_FILE:-}"
+  [[ -n "$key_file" ]] || fail 'auth mode requires DOTS_TS_AUTH_KEY_FILE'
+  validate_auth_file "$key_file"
+  AUTH_KEY_USED="$key_file"
   timeout 60 "$D/tailscale" --socket="$SOCK" up --auth-key="file:$key_file" \
     --hostname="$NODE_HOSTNAME" --ssh=false --shields-up --timeout=45s || AUTH_COMMAND_STATUS=$?
+}
+remove_auth_key() {
+  # Called only after enrolment succeeded; keep no copy of the key on the VM.
+  if validate_auth_file "$1" && rm -f -- "$1" && [[ ! -e "$1" ]]; then
+    printf 'auth_key_removed: %s\n' "$1"
+  else
+    printf 'warning: auth key file was not removed: %s; delete it manually\n' "$1" >&2
+  fi
 }
 case "$MODE" in check|install|start|login|auth) ;; *) fail 'usage: tailscale-setup.sh [check|install|start|login|auth]';; esac
 if [[ "$MODE" = check ]]; then
@@ -462,6 +475,7 @@ case "$state" in
       exit "$AUTH_COMMAND_STATUS"
     fi
     : > "$D/authenticated"
+    if [[ -n "${AUTH_KEY_USED:-}" ]]; then remove_auth_key "$AUTH_KEY_USED"; fi
     # This node needs no inbound tailnet connections. Enforce shields-up on every
     # run so a node enrolled without it (or with prefs changed later) is corrected.
     timeout 20 "$D/tailscale" --socket="$SOCK" set --shields-up=true \

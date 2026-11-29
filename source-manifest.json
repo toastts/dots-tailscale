@@ -3,7 +3,7 @@
     "dots-ts": "5c8f7b4bdeb86dc8a337334ed1cc68ee235c6ec920a7e20bdff1a6e2be7e7853",
     "dots_proxy.py": "ce9d2d5867c6217c06adcfc26b77b4625ba52d00db64a3e23cc392deb8abf787",
     "shim.py": "f0d98b55089a0095c4a14c6a21e2a8874cdb5df6675ad475b271500ac9effac3",
-    "tailscale-setup.sh": "30c0da365e5abec50c10000215ca11ca397b8820f0455462458c6272a83d8914"
+    "tailscale-setup.sh": "b4df936bed8fe8f12ce242f1735cbe1b564afa55b08b62ad2a4e703d375a93da"
   },
   "package_version": "0.10.0",
   "schema_version": 1
