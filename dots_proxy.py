@@ -140,7 +140,11 @@ def ssh_config_text(d, r, port):
             "PidFile {r}/sshd.pid\nUsePAM no\nPasswordAuthentication no\n"
             "KbdInteractiveAuthentication no\nPubkeyAuthentication yes\n"
             "AuthorizedKeysFile {d}/sshd/authorized_keys\nStrictModes no\n"
-            "Subsystem sftp internal-sftp\n").format(port=port, d=d, r=r)
+            "Subsystem sftp internal-sftp\n"
+            # Loopback listeners are reachable from the tailnet under userspace
+            # networking, so no session may open forwards, tunnels or agents.
+            "AllowTcpForwarding no\nAllowAgentForwarding no\nAllowStreamLocalForwarding no\n"
+            "PermitTunnel no\nX11Forwarding no\nGatewayPorts no\nPermitUserRC no\n").format(port=port, d=d, r=r)
 
 
 def ssh_port_info(d, r, check_proxy=True):

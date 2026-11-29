@@ -286,6 +286,42 @@ class SshPortTests(unittest.TestCase):
         with self.assertRaises(proxy.ProxyError):proxy.ssh_port_info(self.d,self.r)
         link.unlink();self.assertEqual(proxy.ssh_port_info(self.d,self.r)['port'],22)
 
+    HARDENING = ('AllowTcpForwarding no', 'AllowAgentForwarding no', 'AllowStreamLocalForwarding no',
+                 'PermitTunnel no', 'X11Forwarding no', 'GatewayPorts no', 'PermitUserRC no')
+
+    def test_generated_config_disables_forwarding_and_keeps_existing_lines(self):
+        lines = proxy.ssh_config_text(self.d, self.r, 2222).splitlines()
+        for line in ('Port 2222', 'ListenAddress 127.0.0.1', 'HostKey '+str(self.d)+'/sshd/ssh_host_ed25519_key',
+                     'PidFile '+str(self.r)+'/sshd.pid', 'UsePAM no', 'PasswordAuthentication no',
+                     'KbdInteractiveAuthentication no', 'PubkeyAuthentication yes',
+                     'AuthorizedKeysFile '+str(self.d)+'/sshd/authorized_keys', 'StrictModes no',
+                     'Subsystem sftp internal-sftp') + self.HARDENING:
+            self.assertIn(line, lines)
+        self.assertEqual(len(lines), 11 + len(self.HARDENING))
+        self.config(2222); self.setting(2222)
+        self.assertEqual(proxy.ssh_port_info(self.d, self.r)['port'], 2222)
+
+    def test_config_without_or_weakening_hardening_is_refused(self):
+        good = self.config(22).read_text()
+        cfg = self.d/'sshd/sshd_config'
+        for directive in self.HARDENING:
+            for text in (good.replace(directive+'\n', ''), good.replace(directive+'\n', directive[:-2]+'yes\n')):
+                with self.subTest(directive=directive, text=text[-40:]):
+                    cfg.write_text(text)
+                    with self.assertRaises(proxy.ProxyError):
+                        proxy.ssh_port_info(self.d, self.r)
+        cfg.write_text(good)
+        self.assertEqual(proxy.ssh_port_info(self.d, self.r)['port'], 22)
+
+    @unittest.skipUnless(os.access('/usr/sbin/sshd', os.X_OK), 'OpenSSH server is not installed')
+    def test_generated_config_is_accepted_by_sshd(self):
+        (self.d/'sshd/authorized_keys').write_text('')
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.d/'sshd/ssh_host_ed25519_key')],
+                       check=True, capture_output=True, timeout=20)
+        cfg = self.config(2222)
+        result = subprocess.run(['/usr/sbin/sshd', '-t', '-f', str(cfg)], capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_public_only_or_authenticated_evidence_cannot_choose_new_port(self):
         for name in ['sshd/ssh_host_ed25519_key.pub','authenticated']:
             path=self.d/name;path.write_bytes(b'inert retained identity evidence')
