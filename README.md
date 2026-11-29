@@ -1,3 +1,5 @@
+> **Security-hardened fork.** See [FORK.md](FORK.md) for what this fork changes, its pinned Tailscale release, and how to update it.
+
 <h1 align="center">dots-tailscale</h1>
 
 <p align="center"><a href="https://github.com/abruption/dots-tailscale/stargazers"><img src="https://img.shields.io/github/stars/abruption/dots-tailscale?style=flat&logo=github" alt="GitHub Stars"></a></p>

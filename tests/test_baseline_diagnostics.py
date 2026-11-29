@@ -66,10 +66,15 @@ class BaselineDiagnosticTests(unittest.TestCase):
                                                                  "restart_required": False, "daemon_running": True})
         result = types.SimpleNamespace(returncode=0, stdout=json.dumps(status or {
             "BackendState": "Running", "Version": "1.104.4-t27047635f"}).encode())
+        prefs = types.SimpleNamespace(returncode=0, stdout=b'{"ShieldsUp": true}')
+        def cli(directory, runtime, args, **kwargs):
+            if error is not None:
+                raise error
+            return prefs if args == ["debug", "prefs"] else result
         with mock.patch.object(tool, "process_checks", return_value={name: "running" for name in ("shim", "tailscaled", "sshd")}), \
                 mock.patch.object(tool, "socket_status", return_value=socket_state), \
                 mock.patch.object(tool, "socket_connection", return_value=connection), \
-                mock.patch.object(tool, "run_cli", return_value=result, side_effect=error) as run, \
+                mock.patch.object(tool, "run_cli", side_effect=cli) as run, \
                 mock.patch.dict(sys.modules, {"dots_proxy": proxy}):
             report, code = tool.doctor(self.directory, self.runtime)
         return report, code, run
@@ -99,8 +104,8 @@ class BaselineDiagnosticTests(unittest.TestCase):
     def test_real_installer_declaration_and_exact_snapshot_binding(self):
         (self.directory / 'setup.sh').write_bytes((ROOT / 'tailscale-setup.sh').read_bytes())
         self.manifest()
-        report = self.report('1.104.4')
-        self.assertEqual(report['declaration']['version'], '1.104.4')
+        report = self.report('1.104.7')
+        self.assertEqual(report['declaration']['version'], '1.104.7')
         self.assertEqual(report['declaration']['status'], 'declared')
         self.assertEqual(report['declaration']['source_integrity'], 'match')
         previous = tool.package_report(self.directory)
@@ -167,7 +172,8 @@ class BaselineDiagnosticTests(unittest.TestCase):
     def test_official_supplemental_backend_build_preserves_raw_version_and_health_exit(self):
         version = "1.104.4-t938213198-gd38c96d6a"
         report, code, run = self.doctor({"BackendState": "Running", "Version": version})
-        run.assert_called_once_with(self.directory, self.runtime, ["status", "--json"])
+        self.assertEqual(run.call_args_list, [mock.call(self.directory, self.runtime, ["status", "--json"]),
+                                              mock.call(self.directory, self.runtime, ["debug", "prefs"])])
         self.assertEqual(code, 0)
         self.assertTrue(report["healthy"])
         baseline = report["checks"]["runtime_baseline"]
@@ -300,7 +306,8 @@ class BaselineDiagnosticTests(unittest.TestCase):
 
     def test_doctor_reuses_actual_backend_and_preserves_exit_meaning(self):
         report, code, run = self.doctor()
-        run.assert_called_once_with(self.directory, self.runtime, ["status", "--json"])
+        self.assertEqual(run.call_args_list, [mock.call(self.directory, self.runtime, ["status", "--json"]),
+                                              mock.call(self.directory, self.runtime, ["debug", "prefs"])])
         self.assertEqual(code, 0)
         self.assertEqual(report["checks"]["runtime_baseline"]["assessment"], "meets_declared_baseline")
         report, code, _ = self.doctor({"BackendState": "Running", "Version": "1.102.4", "AuthURL": "PRIVATE"})

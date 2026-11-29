@@ -457,19 +457,16 @@ class ProvenanceTests(unittest.TestCase):
                      "provenance_verifier_unavailable", "provenance_verifier_unsafe", "provenance_verification_failed"):
             self.assertEqual(tool.apply_error_report(tool.ProvenanceError(code)), {"error": code})
 
-    def test_apply_cli_reports_actionable_sanitized_provenance_reason(self):
-        for failure, expected in (("provenance_trusted_root_required", "provenance_trusted_root_required"),
-                                  ("provenance_verifier_unavailable", "provenance_verifier_unavailable"),
-                                  ("provenance_verification_failed", "provenance_verification_failed"),
-                                  ("PRIVATE raw gh stderr", "provenance_evidence_invalid")):
-            output = io.StringIO()
-            with mock.patch.object(tool, "directories", return_value=(self.root, self.root)), \
-                    mock.patch.object(tool, "update_apply", side_effect=tool.ProvenanceError(failure)), \
-                    contextlib.redirect_stdout(output):
-                code = tool.main(["update", "apply", "--tag", "v0.8.0", "--confirm-recovery-terminal", "--json"])
-            self.assertEqual(code, 1)
-            self.assertEqual(json.loads(output.getvalue()), {"error": expected})
-            self.assertNotIn("PRIVATE", output.getvalue())
+    def test_apply_cli_is_disabled_in_fork_before_provenance_checks(self):
+        output, diagnostic = io.StringIO(), io.StringIO()
+        with mock.patch.object(tool, "directories", return_value=(self.root, self.root)), \
+                mock.patch.object(tool, "update_apply", side_effect=AssertionError("apply reached")) as apply, \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+            code = tool.main(["update", "apply", "--tag", "v0.8.0", "--confirm-recovery-terminal", "--json"])
+        self.assertEqual(code, 1)
+        apply.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("update apply is disabled in this fork", diagnostic.getvalue())
 
     def test_old_verifier_is_rejected(self):
         with mock.patch.object(tool, "provenance_gh", return_value="/trusted/gh"), \

@@ -10,9 +10,13 @@ S="$D/sshd"
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC2034 # Static updater compatibility declaration.
 SSH_PORT_CONFIG_SCHEMA=1
-TS_VERSION=1.104.4
+TS_VERSION=1.104.7
+# SHA-256 of tailscale_${TS_VERSION}_amd64.tgz, computed on a trusted machine over a
+# direct connection. The download proxy intercepts TLS, so only this pin is trusted.
+TS_SHA256=e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c
 UPSTREAM_PROXY="${UPSTREAM_PROXY:-http://browser-proxy:8889}"
 NODE_HOSTNAME="${NODE_HOSTNAME:-dots-sandbox}"
+AUTH_KEY_USED=
 fail() { printf 'failed: %s\n' "$*" >&2; exit 1; }
 TS() { timeout 20 "$D/tailscale" --socket="$SOCK" "$@"; }
 require() { command -v "$1" >/dev/null || fail "missing command: $1"; }
@@ -223,23 +227,24 @@ try:
     current = tool.runtime_probe(directory / 'tailscale', 'version')
     tool.runtime_verify_pair(directory, current)
     if tool.runtime_version(current) < tool.runtime_version(minimum):
-        sys.exit('existing Tailscale pair rejected: baseline_upgrade_required; use the installed manual runtime updater first')
+        sys.exit('existing Tailscale pair rejected: baseline_upgrade_required; remove the old tailscale and tailscaled to download the pinned release')
 except tool.RuntimeUpdateError as error:
-    sys.exit('existing Tailscale pair rejected: ' + error.code + '; use the installed manual runtime updater first')
+    sys.exit('existing Tailscale pair rejected: ' + error.code + '; remove the old tailscale and tailscaled to download the pinned release')
 VERIFY_PAIR
   else
     tgz="tailscale_${TS_VERSION}_amd64.tgz"
     url="https://pkgs.tailscale.com/stable/$tgz"
     curl -fsSL --max-time 300 --max-filesize 67108864 --proxy "$UPSTREAM_PROXY" "$url" -o "$tmp/$tgz" || fail 'Tailscale archive download failed'
-    curl -fsSL --max-time 30 --max-filesize 4096 --proxy "$UPSTREAM_PROXY" "$url.sha256" -o "$tmp/$tgz.sha256" || fail 'Tailscale checksum download failed'
-    python3 -I - "$SOURCE/dots-ts" "$tmp" "$tgz" "$TS_VERSION" <<'STAGE_PAIR' || fail 'Tailscale archive/pair verification failed'
+    # The published checksum file is not fetched: it travels through the same
+    # intercepting proxy as the archive. Only the pinned TS_SHA256 is accepted.
+    python3 -I - "$SOURCE/dots-ts" "$tmp" "$tgz" "$TS_VERSION" "$TS_SHA256" <<'STAGE_PAIR' || fail 'Tailscale archive/pair verification failed'
 import importlib.machinery, importlib.util, os, pathlib, sys
 loader = importlib.machinery.SourceFileLoader('install_runtime', sys.argv[1])
 spec = importlib.util.spec_from_loader(loader.name, loader)
 tool = importlib.util.module_from_spec(spec); loader.exec_module(tool)
 try:
     directory = pathlib.Path(sys.argv[2]); filename = sys.argv[3]; version = sys.argv[4]
-    checksum = tool.runtime_checksum(tool.runtime_owned_read(directory, filename + '.sha256', 4096), filename)
+    checksum = tool.runtime_checksum(sys.argv[5].encode(), filename)
     payload = tool.runtime_archive(tool.runtime_owned_read(directory, filename, tool.RUNTIME_ARCHIVE_LIMIT), version, checksum)
     stage = directory / 'pair'; stage.mkdir(mode=0o700)
     for name, body in payload.items():
@@ -396,13 +401,8 @@ print('readiness_timeout: BackendState=' + last_state + '; inspect dots-ts docto
 sys.exit(11)
 READY
 }
-authenticate_with_key() {
-  local state key_file
-  state="$(backend 30 api)"
-  [[ "$state" != Running && "$state" != NeedsMachineAuth ]] || return 0
-  key_file="${DOTS_TS_AUTH_KEY_FILE:-}"
-  [[ -n "$key_file" ]] || fail 'auth mode requires DOTS_TS_AUTH_KEY_FILE'
-  python3 - "$key_file" <<'AUTH'
+validate_auth_file() {
+  python3 - "$1" <<'AUTH'
 import os, pathlib, stat, sys
 p = pathlib.Path(sys.argv[1])
 if not p.is_absolute(): sys.exit('Auth key file must use an absolute path')
@@ -412,8 +412,25 @@ if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid(): sys.exit('Auth key 
 if stat.S_IMODE(st.st_mode) not in (0o600, 0o400): sys.exit('Auth key permissions must be 600 or 400')
 if not st.st_size: sys.exit('Auth key file is empty')
 AUTH
+}
+authenticate_with_key() {
+  local state key_file
+  state="$(backend 30 api)"
+  [[ "$state" != Running && "$state" != NeedsMachineAuth ]] || return 0
+  key_file="${DOTS_TS_AUTH_KEY_FILE:-}"
+  [[ -n "$key_file" ]] || fail 'auth mode requires DOTS_TS_AUTH_KEY_FILE'
+  validate_auth_file "$key_file"
+  AUTH_KEY_USED="$key_file"
   timeout 60 "$D/tailscale" --socket="$SOCK" up --auth-key="file:$key_file" \
-    --hostname="$NODE_HOSTNAME" --ssh=false --timeout=45s || AUTH_COMMAND_STATUS=$?
+    --hostname="$NODE_HOSTNAME" --ssh=false --shields-up --timeout=45s || AUTH_COMMAND_STATUS=$?
+}
+remove_auth_key() {
+  # Called only after enrolment succeeded; keep no copy of the key on the VM.
+  if validate_auth_file "$1" && rm -f -- "$1" && [[ ! -e "$1" ]]; then
+    printf 'auth_key_removed: %s\n' "$1"
+  else
+    printf 'warning: auth key file was not removed: %s; delete it manually\n' "$1" >&2
+  fi
 }
 case "$MODE" in check|install|start|login|auth) ;; *) fail 'usage: tailscale-setup.sh [check|install|start|login|auth]';; esac
 if [[ "$MODE" = check ]]; then
@@ -446,7 +463,7 @@ if [[ "$MODE" = login ]]; then
   # NeedsLogin is ready for explicit up; machine approval needs no new login.
   state="$(backend 30 api)"
   if [[ "$state" != NeedsMachineAuth ]]; then
-    timeout 180 "$D/tailscale" --socket="$SOCK" up --hostname="$NODE_HOSTNAME" --ssh=false || AUTH_COMMAND_STATUS=$?
+    timeout 180 "$D/tailscale" --socket="$SOCK" up --hostname="$NODE_HOSTNAME" --ssh=false --shields-up || AUTH_COMMAND_STATUS=$?
   fi
 fi
 if [[ "$MODE" = auth ]]; then authenticate_with_key; fi
@@ -457,7 +474,13 @@ case "$state" in
       printf 'authentication_command_failed: backend is running but the explicit authentication command failed\n' >&2
       exit "$AUTH_COMMAND_STATUS"
     fi
-    : > "$D/authenticated"; printf 'running: Tailscale and local SSH ready\n'
+    : > "$D/authenticated"
+    if [[ -n "${AUTH_KEY_USED:-}" ]]; then remove_auth_key "$AUTH_KEY_USED"; fi
+    # This node needs no inbound tailnet connections. Enforce shields-up on every
+    # run so a node enrolled without it (or with prefs changed later) is corrected.
+    timeout 20 "$D/tailscale" --socket="$SOCK" set --shields-up=true \
+      || fail 'could not enable shields-up; inbound tailnet connections may be accepted, inspect dots-ts doctor'
+    printf 'running: Tailscale and local SSH ready\n'
     # Opt-in cached notice only. Never let a notice change readiness or stdout.
     if [[ "$MODE" = start && -t 2 ]]; then
       timeout --foreground --kill-after=1s 1s python3 "$D/dots-ts" update notifications notify >/dev/null || true

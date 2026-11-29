@@ -758,18 +758,19 @@ class RuntimeApplyWorkerTests(unittest.TestCase):
             with self.assertRaisesRegex(tool.ApplyError,'unsafe_bundle'):self.apply()
         self.spawn.assert_not_called()
 
-    def test_main_output_failure_does_not_acknowledge_worker(self):
+    def test_main_runtime_apply_is_disabled_and_never_acknowledges(self):
         import io
-        report={'state':'prepared','transaction_id':'a'*32,'version':VERSION,'external_ssh':'pending'}
-        class BrokenOutput(io.StringIO):
-            def write(self,text):raise BrokenPipeError('fixture closed SSH output')
+        output,diagnostic=io.StringIO(),io.StringIO()
         with mock.patch.object(tool,'directories',return_value=(self.directory,self.runtime)), \
-             mock.patch.object(tool,'runtime_apply',return_value=report) as apply, \
-             mock.patch.object(tool,'runtime_ack') as ack,mock.patch.object(tool.sys,'stdout',BrokenOutput()),mock.patch.object(tool.sys,'stderr',io.StringIO()):
-            try:tool.main(['runtime','apply','--version',VERSION,'--confirm-recovery-terminal','--json'])
-            except (BrokenPipeError,SystemExit):pass
-        apply.assert_called_once()
+             mock.patch.object(tool,'runtime_apply') as apply, \
+             mock.patch.object(tool,'runtime_ack') as ack,mock.patch.object(tool.sys,'stdout',output),mock.patch.object(tool.sys,'stderr',diagnostic):
+            for argv in (['runtime','apply','--version',VERSION,'--confirm-recovery-terminal','--json'],
+                         ['runtime','apply','--version',VERSION,'--bundle',str(self.directory),'--confirm-recovery-terminal']):
+                self.assertEqual(tool.main(argv),1)
+        apply.assert_not_called()
         ack.assert_not_called()
+        self.assertEqual(output.getvalue(),'')
+        self.assertEqual(diagnostic.getvalue().count('runtime apply is disabled in this fork'),2)
 
     def test_cli_status_read_failure_preserves_id_and_is_not_terminal_rejection(self):
         import io
@@ -781,26 +782,6 @@ class RuntimeApplyWorkerTests(unittest.TestCase):
         report=json.loads(output.getvalue())
         self.assertEqual(report['state'],'status_unavailable')
         self.assertEqual(report['transaction_id'],'a'*32);self.assertNotEqual(result,0)
-
-    def test_cli_ack_visible_then_directory_fsync_failure_preserves_uncertainty_and_id(self):
-        import io,stat
-        prepared=self.apply();identifier=prepared['transaction_id'];tx=self.directory/tool.RUNTIME_DIRECTORY/identifier
-        original=tool.os.fsync;fired=[]
-        def sync(fd):
-            info=os.fstat(fd)
-            if stat.S_ISDIR(info.st_mode) and info.st_ino==tx.stat().st_ino and (tx/'ack').exists():
-                fired.append(True);raise OSError('fixture ack is visible but durability uncertain')
-            return original(fd)
-        output=io.StringIO()
-        with mock.patch.object(tool,'directories',return_value=(self.directory,self.runtime)), \
-             mock.patch.object(tool,'runtime_apply',return_value=prepared),mock.patch.object(tool.os,'fsync',side_effect=sync), \
-             mock.patch.object(tool.sys,'stdout',output),mock.patch.object(tool.sys,'stderr',io.StringIO()):
-            result=tool.main(['runtime','apply','--version',VERSION,'--confirm-recovery-terminal','--json'])
-        reports=[json.loads(line) for line in output.getvalue().splitlines()]
-        self.assertTrue(fired);self.assertTrue((tx/'ack').exists())
-        self.assertEqual(reports[0]['state'],'prepared');self.assertEqual(reports[-1]['state'],'ack_uncertain')
-        self.assertEqual(reports[-1]['transaction_id'],identifier);self.assertNotEqual(result,0)
-        self.assertNotIn('rejected',[r['state'] for r in reports])
 
     def test_staging_keyboard_interrupt_records_rejected_without_spawning(self):
         with mock.patch.object(tool,'runtime_verify_pair',side_effect=KeyboardInterrupt()):
@@ -835,19 +816,12 @@ class RuntimeApplyWorkerTests(unittest.TestCase):
         self.assertNotEqual(code,0);self.assertEqual(report['error'],'candidate_failed')
         self.assertEqual(report['cleanup_warning'],'fence_cleanup_failed')
 
-    def test_staging_error_transaction_id_survives_exception_constructor_and_cli(self):
-        import io
+    def test_staging_error_transaction_id_survives_exception_constructor(self):
         identifier='d'*32
         error=tool.RuntimeUpdateError('binary_probe_failed',identifier)
         self.assertEqual(error.transaction_id,identifier)
         self.assertEqual(tool.runtime_error(error)['transaction_id'],identifier)
-        output=io.StringIO()
-        with mock.patch.object(tool,'directories',return_value=(self.directory,self.runtime)), \
-             mock.patch.object(tool,'runtime_apply',side_effect=error),mock.patch.object(tool.sys,'stdout',output):
-            result=tool.main(['runtime','apply','--version',VERSION,'--confirm-recovery-terminal','--json'])
-        report=json.loads(output.getvalue())
-        self.assertEqual(report['transaction_id'],identifier);self.assertEqual(report['error'],'binary_probe_failed')
-        self.assertNotEqual(result,0)
+        self.assertEqual(tool.runtime_error(error)['error'],'binary_probe_failed')
 
     def test_malformed_status_identifier_is_never_echoed(self):
         import io
